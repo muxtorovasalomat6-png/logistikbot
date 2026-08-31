@@ -26,7 +26,29 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
     run_at TEXT,                  -- 'once' uchun ISO datetime
     interval_minutes INTEGER,     -- 'interval' uchun daqiqalarda
     apscheduler_job_id TEXT,
+    account_slot INTEGER DEFAULT 1,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS userbot_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL,
+    slot INTEGER NOT NULL,
+    phone TEXT,
+    session_string TEXT,
+    display_name TEXT,
+    connected_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(owner_id, slot)
+);
+
+CREATE TABLE IF NOT EXISTS ub_channels (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL,
+    slot INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL,
+    title TEXT,
+    added_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(owner_id, slot, chat_id)
 );
 """
 
@@ -129,13 +151,13 @@ async def delete_message(owner_id: int, message_id: int):
 # ---------- SCHEDULED JOBS ----------
 
 async def add_scheduled_job(owner_id, message_id, job_type, run_at=None,
-                             interval_minutes=None, apscheduler_job_id=None):
+                             interval_minutes=None, apscheduler_job_id=None, account_slot=1):
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
             """INSERT INTO scheduled_jobs
-               (owner_id, message_id, job_type, run_at, interval_minutes, apscheduler_job_id)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (owner_id, message_id, job_type, run_at, interval_minutes, apscheduler_job_id),
+               (owner_id, message_id, job_type, run_at, interval_minutes, apscheduler_job_id, account_slot)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (owner_id, message_id, job_type, run_at, interval_minutes, apscheduler_job_id, account_slot),
         )
         await db.commit()
         return cursor.lastrowid
@@ -162,6 +184,129 @@ async def get_all_scheduled_jobs():
         cursor = await db.execute("SELECT * FROM scheduled_jobs")
         rows = await cursor.fetchall()
         return [dict(r) for r in rows]
+
+
+# ---------- USERBOT ACCOUNTS ----------
+
+async def save_account(owner_id: int, slot: int, phone: str, session_string: str, display_name: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """INSERT INTO userbot_accounts (owner_id, slot, phone, session_string, display_name)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(owner_id, slot) DO UPDATE SET
+                 phone=excluded.phone,
+                 session_string=excluded.session_string,
+                 display_name=excluded.display_name,
+                 connected_at=CURRENT_TIMESTAMP""",
+            (owner_id, slot, phone, session_string, display_name),
+        )
+        await db.commit()
+
+
+async def get_accounts(owner_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT * FROM userbot_accounts WHERE owner_id = ? ORDER BY slot",
+            (owner_id,),
+        )
+        rows = await cursor.fetchall()
+        return [dict(r) for r in rows]
+
+
+async def get_account(owner_id: int, slot: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT * FROM userbot_accounts WHERE owner_id = ? AND slot = ?",
+            (owner_id, slot),
+        )
+        row = await cursor.fetchone()
+        return dict(row) if row else None
+
+
+async def get_all_accounts():
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT * FROM userbot_accounts")
+        rows = await cursor.fetchall()
+        return [dict(r) for r in rows]
+
+
+async def remove_account(owner_id: int, slot: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "DELETE FROM userbot_accounts WHERE owner_id = ? AND slot = ?",
+            (owner_id, slot),
+        )
+        await db.execute(
+            "DELETE FROM ub_channels WHERE owner_id = ? AND slot = ?",
+            (owner_id, slot),
+        )
+        await db.commit()
+
+
+# ---------- USERBOT CHANNELS (guruhlar) ----------
+
+async def add_ub_channel(owner_id: int, slot: int, chat_id: int, title: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR IGNORE INTO ub_channels (owner_id, slot, chat_id, title) VALUES (?, ?, ?, ?)",
+            (owner_id, slot, chat_id, title),
+        )
+        await db.commit()
+
+
+async def remove_ub_channel(owner_id: int, row_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "DELETE FROM ub_channels WHERE id = ? AND owner_id = ?",
+            (row_id, owner_id),
+        )
+        await db.commit()
+
+
+async def get_ub_channels(owner_id: int, slot: int = None):
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        if slot is not None:
+            cursor = await db.execute(
+                "SELECT * FROM ub_channels WHERE owner_id = ? AND slot = ? ORDER BY added_at DESC",
+                (owner_id, slot),
+            )
+        else:
+            cursor = await db.execute(
+                "SELECT * FROM ub_channels WHERE owner_id = ? ORDER BY slot, added_at DESC",
+                (owner_id,),
+            )
+        rows = await cursor.fetchall()
+        return [dict(r) for r in rows]
+
+
+async def is_ub_channel_saved(owner_id: int, slot: int, chat_id: int) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "SELECT 1 FROM ub_channels WHERE owner_id = ? AND slot = ? AND chat_id = ?",
+            (owner_id, slot, chat_id),
+        )
+        row = await cursor.fetchone()
+        return row is not None
+
+
+async def toggle_ub_channel(owner_id: int, slot: int, chat_id: int, title: str) -> bool:
+    """Qo'shadi yoki o'chiradi. True qaytarsa - qo'shildi, False - o'chirildi."""
+    exists = await is_ub_channel_saved(owner_id, slot, chat_id)
+    if exists:
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "DELETE FROM ub_channels WHERE owner_id = ? AND slot = ? AND chat_id = ?",
+                (owner_id, slot, chat_id),
+            )
+            await db.commit()
+        return False
+    else:
+        await add_ub_channel(owner_id, slot, chat_id, title)
+        return True
 
 
 async def delete_scheduled_job(owner_id: int, job_row_id: int):

@@ -1,7 +1,8 @@
 import logging
+import time
 from datetime import datetime
 
-from aiogram import Router, F, Bot
+from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -9,15 +10,31 @@ from aiogram.fsm.context import FSMContext
 import database as db
 import keyboards as kb
 import scheduler as sch
-from states import AddChannel, AddMessage, ScheduleOnce, ScheduleInterval
-from config import is_allowed
+import userbot as ub
+from states import AddMessage, ScheduleOnce, ScheduleInterval, LoginAccount
+from config import is_allowed, MAX_ACCOUNT_SLOTS
 
 logger = logging.getLogger(__name__)
 router = Router()
 
+# Guruhlar ro'yxatini vaqtincha keshlash (Telethon so'rovlarini kamaytirish uchun)
+_groups_cache: dict[tuple[int, int], tuple[float, list]] = {}
+_CACHE_TTL = 300  # 5 daqiqa
+
 
 def _check_access(user_id: int) -> bool:
     return is_allowed(user_id)
+
+
+async def _get_cached_groups(owner_id: int, slot: int):
+    key = (owner_id, slot)
+    now = time.time()
+    if key in _groups_cache and now - _groups_cache[key][0] < _CACHE_TTL:
+        return _groups_cache[key][1]
+    groups = await ub.list_groups(owner_id, slot)
+    if groups is not None:
+        _groups_cache[key] = (now, groups)
+    return groups
 
 
 # ---------------- START ----------------
@@ -30,82 +47,229 @@ async def cmd_start(message: Message, state: FSMContext):
         return
     await message.answer(
         "Assalomu alaykum! 👋\n\n"
-        "Men orqali xabarlaringizni barcha qo'shgan kanallaringizga bir necha soniyada, "
-        "yoki siz belgilagan vaqtda avtomatik yubora olasiz.\n\n"
-        "Boshlash uchun avval meni kanalingizga <b>admin</b> qilib qo'shing, "
-        "so'ng '➕ Kanal qo'shish' tugmasini bosing.",
+        "Men orqali shaxsiy akkountlaringizdan guruhlarga avtomatik xabar yubora olasiz.\n\n"
+        "1️⃣ Avval '🔑 Akkaunt ulash' orqali akkountingizni ulang\n"
+        "2️⃣ '➕ Kanal qo'shish' orqali qaysi guruhlarga yuborilishini belgilang\n"
+        "3️⃣ '📝 Xabar qo'shish' va yuboring yoki rejalashtiring",
         reply_markup=kb.main_menu(),
     )
 
 
 @router.message(F.text == "❌ Bekor qilish")
 async def cancel_any(message: Message, state: FSMContext):
+    data = await state.get_data()
+    slot = data.get("login_slot")
+    if slot:
+        ub.cancel_login(message.from_user.id, slot)
     await state.clear()
     await message.answer("Bekor qilindi.", reply_markup=kb.main_menu())
 
 
-# ---------------- ADD CHANNEL ----------------
+# ---------------- ACCOUNT LOGIN ----------------
 
-@router.message(F.text == "➕ Kanal qo'shish")
-async def add_channel_start(message: Message, state: FSMContext):
+@router.message(F.text == "🔑 Akkaunt ulash")
+async def login_start(message: Message):
     if not _check_access(message.from_user.id):
         return
-    await state.set_state(AddChannel.waiting_forward)
+    accounts = await db.get_accounts(message.from_user.id)
     await message.answer(
-        "1️⃣ Meni kanalingizga <b>admin</b> qilib qo'shing (xabar yuborish huquqi bilan).\n"
-        "2️⃣ Shu kanaldan istalgan bir xabarni menga forward qiling "
-        "(yoki kanal username'ini @ bilan yuboring, masalan @mening_kanalim).",
+        f"Qaysi slotga akkaunt ulaymiz? (jami {MAX_ACCOUNT_SLOTS} ta slot mavjud)",
+        reply_markup=kb.account_slots_kb(accounts, "acclogin"),
+    )
+
+
+@router.callback_query(F.data.startswith("acclogin:"))
+async def login_pick_slot(callback: CallbackQuery, state: FSMContext):
+    slot = int(callback.data.split(":")[1])
+    await state.update_data(login_slot=slot)
+    await state.set_state(LoginAccount.waiting_phone)
+    await callback.message.answer(
+        f"{slot}-slot uchun telefon raqamini kiriting (masalan: +998901234567):",
+        reply_markup=kb.cancel_kb(),
+    )
+    await callback.answer()
+
+
+@router.message(LoginAccount.waiting_phone)
+async def login_receive_phone(message: Message, state: FSMContext):
+    data = await state.get_data()
+    slot = data["login_slot"]
+    phone = message.text.strip()
+    try:
+        await ub.start_login(message.from_user.id, slot, phone)
+    except Exception as e:
+        await message.answer(f"Xatolik: {e}\nQaytadan urinib ko'ring yoki bekor qiling.")
+        return
+    await state.update_data(login_phone=phone)
+    await state.set_state(LoginAccount.waiting_code)
+    await message.answer(
+        "📩 Telegram'dan SMS/xabar orqali kod keldi. Kodni shu yerga kiriting "
+        "(agar kod 1 2 3 4 5 ko'rinishida bo'lsa, faqat raqamlarni yozing, masalan: 12345):",
         reply_markup=kb.cancel_kb(),
     )
 
 
-@router.message(AddChannel.waiting_forward)
-async def add_channel_receive(message: Message, state: FSMContext, bot: Bot):
-    if not _check_access(message.from_user.id):
-        return
-
-    chat_id = None
-    title = None
-
-    if message.forward_from_chat is not None:
-        chat_id = message.forward_from_chat.id
-        title = message.forward_from_chat.title
-    elif message.text and message.text.startswith("@"):
-        username = message.text.strip()
-        try:
-            chat = await bot.get_chat(username)
-            chat_id = chat.id
-            title = chat.title
-        except Exception as e:
-            await message.answer(f"Kanal topilmadi yoki botga ruxsat yo'q: {e}")
-            return
-    else:
-        await message.answer(
-            "Iltimos, kanaldan xabarni forward qiling yoki @username yuboring."
-        )
-        return
-
-    # Botning shu kanalda admin ekanini va yozish huquqi borligini tekshiramiz
+@router.message(LoginAccount.waiting_code)
+async def login_receive_code(message: Message, state: FSMContext):
+    data = await state.get_data()
+    slot = data["login_slot"]
+    code = message.text.strip().replace(" ", "")
     try:
-        member = await bot.get_chat_member(chat_id, bot.id)
-        if member.status not in ("administrator", "creator"):
-            await message.answer(
-                "❗️ Men hali bu kanalda admin emasman. "
-                "Iltimos, meni kanalga admin qilib qo'shing va qaytadan urinib ko'ring."
-            )
-            return
+        result = await ub.confirm_code(message.from_user.id, slot, code)
     except Exception as e:
-        await message.answer(
-            f"Kanalni tekshirib bo'lmadi. Men kanalga admin sifatida qo'shilganimga ishonch hosil qiling.\nXato: {e}"
-        )
+        await message.answer(f"Xatolik: {e}\nKodni qaytadan kiriting yoki bekor qiling.")
         return
 
-    await db.add_channel(message.from_user.id, chat_id, title or str(chat_id))
+    if result == "need_password":
+        await state.set_state(LoginAccount.waiting_password)
+        await message.answer("Bu akkauntda 2 bosqichli parol (2FA) yoqilgan. Parolni kiriting:")
+        return
+
     await state.clear()
     await message.answer(
-        f"✅ Kanal qo'shildi: <b>{title or chat_id}</b>",
+        f"✅ {slot}-akkaunt muvaffaqiyatli ulandi!",
         reply_markup=kb.main_menu(),
     )
+
+
+@router.message(LoginAccount.waiting_password)
+async def login_receive_password(message: Message, state: FSMContext):
+    data = await state.get_data()
+    slot = data["login_slot"]
+    password = message.text
+    try:
+        await ub.confirm_password(message.from_user.id, slot, password)
+    except Exception as e:
+        await message.answer(f"Xatolik: {e}\nParolni qaytadan kiriting yoki bekor qiling.")
+        return
+    await state.clear()
+    await message.answer(
+        f"✅ {slot}-akkaunt muvaffaqiyatli ulandi!",
+        reply_markup=kb.main_menu(),
+    )
+
+
+@router.message(F.text == "📡 Akkauntlarim")
+async def list_accounts(message: Message):
+    if not _check_access(message.from_user.id):
+        return
+    accounts = await db.get_accounts(message.from_user.id)
+    if not accounts:
+        await message.answer("Hali hech qanday akkaunt ulanmagan. '🔑 Akkaunt ulash' orqali ulang.")
+        return
+    text = "📡 <b>Ulangan akkauntlar</b>:\n\n"
+    for a in accounts:
+        text += f"{a['slot']}-slot: {a['display_name']} ({a['phone']})\n"
+    text += "\nO'chirish uchun quyidagilardan birini bosing:"
+    await message.answer(text, reply_markup=kb.account_remove_kb(accounts))
+
+
+@router.callback_query(F.data.startswith("rmacc:"))
+async def remove_account_cb(callback: CallbackQuery):
+    slot = int(callback.data.split(":")[1])
+    await db.remove_account(callback.from_user.id, slot)
+    _groups_cache.pop((callback.from_user.id, slot), None)
+    await callback.message.edit_text(f"✅ {slot}-akkaunt uzildi va o'chirildi.")
+    await callback.answer()
+
+
+# ---------------- ADD CHANNEL (guruh tanlash) ----------------
+
+@router.message(F.text == "➕ Kanal qo'shish")
+async def add_channel_start(message: Message):
+    if not _check_access(message.from_user.id):
+        return
+    accounts = await db.get_accounts(message.from_user.id)
+    if not accounts:
+        await message.answer("Avval '🔑 Akkaunt ulash' orqali akkaunt ulang.")
+        return
+    if len(accounts) == 1:
+        await _show_groups_page(message.chat.id, message.from_user.id, accounts[0]["slot"], 0, message=message)
+    else:
+        await message.answer("Qaysi akkaunt bo'yicha guruh tanlaymiz?", reply_markup=kb.account_slots_kb(accounts, "addch"))
+
+
+@router.callback_query(F.data.startswith("addch:"))
+async def add_channel_pick_account(callback: CallbackQuery):
+    slot = int(callback.data.split(":")[1])
+    await _show_groups_page(callback.message.chat.id, callback.from_user.id, slot, 0, callback_msg=callback.message)
+    await callback.answer()
+
+
+async def _show_groups_page(chat_id, owner_id, slot, page, message: Message = None, callback_msg: Message = None):
+    groups = await _get_cached_groups(owner_id, slot)
+    if groups is None:
+        text = "Bu akkaunt sessiyasi topilmadi. Qaytadan ulang ('🔑 Akkaunt ulash')."
+        if message:
+            await message.answer(text)
+        elif callback_msg:
+            await callback_msg.answer(text)
+        return
+    if not groups:
+        text = "Bu akkaunt hech qanday guruhga a'zo emas."
+        if message:
+            await message.answer(text)
+        elif callback_msg:
+            await callback_msg.answer(text)
+        return
+
+    saved = await db.get_ub_channels(owner_id, slot)
+    selected_ids = {s["chat_id"] for s in saved}
+    text = f"{slot}-akkaunt guruhlari (☑ = tanlangan). Kerakli guruhlarni belgilang:"
+    keyboard = kb.groups_multiselect_kb(groups, selected_ids, slot, page)
+
+    if message:
+        await message.answer(text, reply_markup=keyboard)
+    elif callback_msg:
+        await callback_msg.answer(text, reply_markup=keyboard)
+
+
+@router.callback_query(F.data.startswith("tgl:"))
+async def toggle_group_cb(callback: CallbackQuery):
+    _, slot, chat_id, page = callback.data.split(":")
+    slot, chat_id, page = int(slot), int(chat_id), int(page)
+
+    groups = await _get_cached_groups(callback.from_user.id, slot)
+    title = next((g["title"] for g in groups if g["chat_id"] == chat_id), str(chat_id)) if groups else str(chat_id)
+
+    added = await db.toggle_ub_channel(callback.from_user.id, slot, chat_id, title)
+
+    saved = await db.get_ub_channels(callback.from_user.id, slot)
+    selected_ids = {s["chat_id"] for s in saved}
+    try:
+        await callback.message.edit_reply_markup(
+            reply_markup=kb.groups_multiselect_kb(groups, selected_ids, slot, page)
+        )
+    except Exception:
+        pass
+    await callback.answer("✅ Qo'shildi" if added else "❌ Olib tashlandi")
+
+
+@router.callback_query(F.data.startswith("gpage:"))
+async def group_page_cb(callback: CallbackQuery):
+    _, slot, page = callback.data.split(":")
+    slot, page = int(slot), int(page)
+    groups = await _get_cached_groups(callback.from_user.id, slot)
+    saved = await db.get_ub_channels(callback.from_user.id, slot)
+    selected_ids = {s["chat_id"] for s in saved}
+    try:
+        await callback.message.edit_reply_markup(
+            reply_markup=kb.groups_multiselect_kb(groups, selected_ids, slot, page)
+        )
+    except Exception:
+        pass
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("gdone:"))
+async def group_done_cb(callback: CallbackQuery):
+    slot = int(callback.data.split(":")[1])
+    saved = await db.get_ub_channels(callback.from_user.id, slot)
+    await callback.message.answer(
+        f"✅ Saqlandi. {slot}-akkaunt uchun jami {len(saved)} ta guruh tanlangan.",
+        reply_markup=kb.main_menu(),
+    )
+    await callback.answer()
 
 
 # ---------------- REMOVE CHANNEL ----------------
@@ -114,18 +278,18 @@ async def add_channel_receive(message: Message, state: FSMContext, bot: Bot):
 async def remove_channel_list(message: Message):
     if not _check_access(message.from_user.id):
         return
-    channels = await db.get_channels(message.from_user.id)
+    channels = await db.get_ub_channels(message.from_user.id)
     if not channels:
-        await message.answer("Sizda hali qo'shilgan kanal yo'q.")
+        await message.answer("Sizda hali tanlangan guruh yo'q.")
         return
-    await message.answer("O'chirmoqchi bo'lgan kanalni tanlang:", reply_markup=kb.channels_remove_kb(channels))
+    await message.answer("O'chirmoqchi bo'lgan guruhni tanlang:", reply_markup=kb.ub_channels_remove_kb(channels))
 
 
-@router.callback_query(F.data.startswith("delch:"))
-async def remove_channel_cb(callback: CallbackQuery):
-    channel_row_id = int(callback.data.split(":")[1])
-    await db.remove_channel(callback.from_user.id, channel_row_id)
-    await callback.message.edit_text("✅ Kanal ro'yxatdan o'chirildi.")
+@router.callback_query(F.data.startswith("delubch:"))
+async def remove_ub_channel_cb(callback: CallbackQuery):
+    row_id = int(callback.data.split(":")[1])
+    await db.remove_ub_channel(callback.from_user.id, row_id)
+    await callback.message.edit_text("✅ Guruh ro'yxatdan o'chirildi.")
     await callback.answer()
 
 
@@ -135,13 +299,13 @@ async def remove_channel_cb(callback: CallbackQuery):
 async def list_channels(message: Message):
     if not _check_access(message.from_user.id):
         return
-    channels = await db.get_channels(message.from_user.id)
+    channels = await db.get_ub_channels(message.from_user.id)
     if not channels:
-        await message.answer("Sizda hali qo'shilgan kanal yo'q.")
+        await message.answer("Sizda hali tanlangan guruh yo'q.")
         return
-    text = "📋 <b>Sizning kanallaringiz</b>:\n\n"
+    text = "📋 <b>Tanlangan guruhlar</b>:\n\n"
     for i, ch in enumerate(channels, 1):
-        text += f"{i}. {ch['title'] or ch['chat_id']}\n"
+        text += f"{i}. [{ch['slot']}-akk] {ch['title'] or ch['chat_id']}\n"
     text += f"\nJami: {len(channels)} ta"
     await message.answer(text)
 
@@ -163,11 +327,10 @@ async def add_message_receive(message: Message, state: FSMContext):
     if not message.text:
         await message.answer("Iltimos, matn shaklida xabar yuboring.")
         return
-    msg_id = await db.add_message(message.from_user.id, message.text)
+    await db.add_message(message.from_user.id, message.text)
     await state.clear()
     await message.answer(
-        "✅ Xabar saqlandi. Uni '📨 Xabarlarim' bo'limidan tanlab, "
-        "hozir yoki belgilangan vaqtda yuborishingiz mumkin.",
+        "✅ Xabar saqlandi. Uni '📨 Xabarlarim' bo'limidan tanlab yuborishingiz mumkin.",
         reply_markup=kb.main_menu(),
     )
 
@@ -207,42 +370,90 @@ async def delete_message_cb(callback: CallbackQuery):
     await callback.answer()
 
 
-# ---------------- SEND NOW ----------------
+async def _get_connected_accounts(owner_id: int):
+    accounts = await db.get_accounts(owner_id)
+    return [a for a in accounts if a.get("session_string")]
+
+
+# ---------------- SEND NOW (avval akkaunt tanlanadi) ----------------
 
 @router.callback_query(F.data.startswith("sendnow:"))
-async def send_now_cb(callback: CallbackQuery):
+async def send_now_pick_account(callback: CallbackQuery):
     message_id = int(callback.data.split(":")[1])
-    channels = await db.get_channels(callback.from_user.id)
-    if not channels:
-        await callback.answer("Avval kanal qo'shing!", show_alert=True)
+    accounts = await _get_connected_accounts(callback.from_user.id)
+    if not accounts:
+        await callback.answer("Avval akkaunt ulang!", show_alert=True)
         return
-    await callback.answer("Yuborilmoqda...")
-    success, failed = await sch.broadcast_message(callback.from_user.id, message_id)
+    if len(accounts) == 1:
+        await _do_send_now(callback, message_id, accounts[0]["slot"])
+        return
     await callback.message.answer(
-        f"✅ Yuborildi: {success} ta kanalga\n❌ Xatolik: {failed} ta kanalda"
+        "Qaysi akkaunt orqali yuboramiz?",
+        reply_markup=kb.account_pick_for_action_kb(accounts, "sendnow", message_id),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("dosendnow:"))
+async def do_send_now_cb(callback: CallbackQuery):
+    _, message_id, slot = callback.data.split(":")
+    await _do_send_now(callback, int(message_id), int(slot))
+
+
+async def _do_send_now(callback: CallbackQuery, message_id: int, slot: int):
+    channels = await db.get_ub_channels(callback.from_user.id, slot)
+    if not channels:
+        await callback.answer("Bu akkaunt uchun guruh tanlanmagan!", show_alert=True)
+        return
+    await callback.answer("Yuborilmoqda... Bu bir necha daqiqa vaqt olishi mumkin.")
+    success, failed = await sch.broadcast_message(callback.from_user.id, message_id, slot)
+    await callback.message.answer(
+        f"✅ Yuborildi: {success} ta guruhga\n❌ Xatolik: {failed} ta guruhda"
     )
 
 
 # ---------------- SCHEDULE ONCE ----------------
 
 @router.callback_query(F.data.startswith("schedonce:"))
-async def schedule_once_start(callback: CallbackQuery, state: FSMContext):
+async def schedule_once_pick_account(callback: CallbackQuery, state: FSMContext):
     message_id = int(callback.data.split(":")[1])
-    await state.update_data(message_id=message_id)
-    await state.set_state(ScheduleOnce.waiting_datetime)
+    accounts = await _get_connected_accounts(callback.from_user.id)
+    if not accounts:
+        await callback.answer("Avval akkaunt ulang!", show_alert=True)
+        return
+    if len(accounts) == 1:
+        await _ask_schedule_once_datetime(callback.message, state, message_id, accounts[0]["slot"])
+        await callback.answer()
+        return
     await callback.message.answer(
-        "Qaysi sanada va vaqtda yuborilsin?\n"
-        "Formatda kiriting: <code>YYYY-MM-DD HH:MM</code>\n"
+        "Qaysi akkaunt orqali rejalashtiramiz?",
+        reply_markup=kb.account_pick_for_action_kb(accounts, "schedonce", message_id),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("doschedonce:"))
+async def do_schedule_once_pick(callback: CallbackQuery, state: FSMContext):
+    _, message_id, slot = callback.data.split(":")
+    await _ask_schedule_once_datetime(callback.message, state, int(message_id), int(slot))
+    await callback.answer()
+
+
+async def _ask_schedule_once_datetime(message: Message, state: FSMContext, message_id: int, slot: int):
+    await state.update_data(message_id=message_id, account_slot=slot)
+    await state.set_state(ScheduleOnce.waiting_datetime)
+    await message.answer(
+        "Qaysi sanada va vaqtda yuborilsin?\nFormatda kiriting: <code>YYYY-MM-DD HH:MM</code>\n"
         "Masalan: <code>2026-09-01 14:30</code>",
         reply_markup=kb.cancel_kb(),
     )
-    await callback.answer()
 
 
 @router.message(ScheduleOnce.waiting_datetime)
 async def schedule_once_receive(message: Message, state: FSMContext):
     data = await state.get_data()
     message_id = data.get("message_id")
+    slot = data.get("account_slot", 1)
     try:
         run_at = datetime.strptime(message.text.strip(), "%Y-%m-%d %H:%M")
     except ValueError:
@@ -252,14 +463,14 @@ async def schedule_once_receive(message: Message, state: FSMContext):
         await message.answer("Bu vaqt allaqachon o'tib ketgan. Kelajakdagi vaqtni kiriting.")
         return
 
-    job_id = sch.schedule_once(message.from_user.id, message_id, run_at)
+    job_id = sch.schedule_once(message.from_user.id, message_id, run_at, slot)
     await db.add_scheduled_job(
         message.from_user.id, message_id, "once",
-        run_at=run_at.isoformat(), apscheduler_job_id=job_id,
+        run_at=run_at.isoformat(), apscheduler_job_id=job_id, account_slot=slot,
     )
     await state.clear()
     await message.answer(
-        f"✅ Rejalashtirildi! {run_at.strftime('%Y-%m-%d %H:%M')} da barcha kanallaringizga yuboriladi.",
+        f"✅ Rejalashtirildi! {run_at.strftime('%Y-%m-%d %H:%M')} da {slot}-akkaunt orqali yuboriladi.",
         reply_markup=kb.main_menu(),
     )
 
@@ -267,38 +478,65 @@ async def schedule_once_receive(message: Message, state: FSMContext):
 # ---------------- SCHEDULE INTERVAL ----------------
 
 @router.callback_query(F.data.startswith("schedint:"))
-async def schedule_interval_start(callback: CallbackQuery, state: FSMContext):
+async def schedule_interval_pick_account(callback: CallbackQuery, state: FSMContext):
     message_id = int(callback.data.split(":")[1])
-    await state.update_data(message_id=message_id)
-    await state.set_state(ScheduleInterval.waiting_minutes)
+    accounts = await _get_connected_accounts(callback.from_user.id)
+    if not accounts:
+        await callback.answer("Avval akkaunt ulang!", show_alert=True)
+        return
+    if len(accounts) == 1:
+        await _ask_schedule_interval_minutes(callback.message, state, message_id, accounts[0]["slot"])
+        await callback.answer()
+        return
     await callback.message.answer(
-        "Necha daqiqada bir marta takrorlanib yuborilsin?\n"
-        "Masalan: <code>60</code> (har soatda), <code>1440</code> (har kuni)",
-        reply_markup=kb.cancel_kb(),
+        "Qaysi akkaunt orqali rejalashtiramiz?",
+        reply_markup=kb.account_pick_for_action_kb(accounts, "schedint", message_id),
     )
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("doschedint:"))
+async def do_schedule_interval_pick(callback: CallbackQuery, state: FSMContext):
+    _, message_id, slot = callback.data.split(":")
+    await _ask_schedule_interval_minutes(callback.message, state, int(message_id), int(slot))
+    await callback.answer()
+
+
+async def _ask_schedule_interval_minutes(message: Message, state: FSMContext, message_id: int, slot: int):
+    await state.update_data(message_id=message_id, account_slot=slot)
+    await state.set_state(ScheduleInterval.waiting_minutes)
+    await message.answer(
+        "Necha daqiqada bir marta takrorlanib yuborilsin?\n"
+        "Tavsiya: kamida 30 daqiqa (xavfsizlik uchun).\n"
+        "Masalan: <code>30</code>, <code>40</code>, <code>60</code>",
+        reply_markup=kb.cancel_kb(),
+    )
 
 
 @router.message(ScheduleInterval.waiting_minutes)
 async def schedule_interval_receive(message: Message, state: FSMContext):
     data = await state.get_data()
     message_id = data.get("message_id")
+    slot = data.get("account_slot", 1)
     if not message.text.strip().isdigit():
         await message.answer("Iltimos, faqat son kiriting (daqiqalarda).")
         return
     minutes = int(message.text.strip())
-    if minutes < 1:
-        await message.answer("Kamida 1 daqiqa bo'lishi kerak.")
+    if minutes < 15:
+        await message.answer(
+            "⚠️ 15 daqiqadan kamroq oraliq akkaunt uchun xavfli bo'lishi mumkin. "
+            "Kamida 15 daqiqa kiriting (30-40 tavsiya etiladi)."
+        )
         return
 
-    job_id = sch.schedule_interval(message.from_user.id, message_id, minutes)
+    job_id = sch.schedule_interval(message.from_user.id, message_id, minutes, slot)
     await db.add_scheduled_job(
         message.from_user.id, message_id, "interval",
-        interval_minutes=minutes, apscheduler_job_id=job_id,
+        interval_minutes=minutes, apscheduler_job_id=job_id, account_slot=slot,
     )
     await state.clear()
     await message.answer(
-        f"✅ Rejalashtirildi! Har {minutes} daqiqada barcha kanallaringizga yuboriladi.\n"
+        f"✅ Rejalashtirildi! Har {minutes} daqiqada {slot}-akkaunt orqali yuboriladi.\n"
         "To'xtatish uchun '🗓 Rejalarim' bo'limiga kiring.",
         reply_markup=kb.main_menu(),
     )

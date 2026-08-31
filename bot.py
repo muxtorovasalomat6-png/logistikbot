@@ -8,8 +8,9 @@ from aiogram.fsm.storage.memory import MemoryStorage
 
 import database as db
 import scheduler as sch
+import userbot as ub
 from handlers import router
-from config import BOT_TOKEN
+from config import BOT_TOKEN, API_ID, API_HASH
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -18,13 +19,16 @@ logger = logging.getLogger(__name__)
 async def main():
     if not BOT_TOKEN:
         raise RuntimeError("BOT_TOKEN topilmadi! .env faylida yoki Railway environment variables'da o'rnating.")
+    if not API_ID or not API_HASH:
+        raise RuntimeError("TELEGRAM_API_ID / TELEGRAM_API_HASH topilmadi! my.telegram.org'dan olib, o'rnating.")
 
     bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
 
     await db.init_db()
-    sch.setup_scheduler(bot)
+    await ub.restore_all_clients()
+    sch.setup_scheduler()
     await sch.restore_jobs()
 
     logger.info("Bot ishga tushdi.")

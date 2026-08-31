@@ -12,6 +12,12 @@ ALLOWED_USER_IDS = {
 
 DB_PATH = os.getenv("DB_PATH", "bot.db")
 
+# Userbot (shaxsiy akkountlar orqali yuborish) uchun my.telegram.org'dan olingan kalitlar
+API_ID = int(os.getenv("TELEGRAM_API_ID", "0") or "0")
+API_HASH = os.getenv("TELEGRAM_API_HASH", "")
+
+MAX_ACCOUNT_SLOTS = 3
+
 
 def is_allowed(user_id: int) -> bool:
     # Agar ALLOWED_USER_IDS bo'sh bo'lsa - hammaga ruxsat (tavsiya etilmaydi)

@@ -15,3 +15,9 @@ class ScheduleOnce(StatesGroup):
 
 class ScheduleInterval(StatesGroup):
     waiting_minutes = State()
+
+
+class LoginAccount(StatesGroup):
+    waiting_phone = State()
+    waiting_code = State()
+    waiting_password = State()

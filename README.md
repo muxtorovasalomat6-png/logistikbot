@@ -1,14 +1,26 @@
 # LogiBroadcast Bot
 
-Logistika kanallariga bir vaqtda (yoki rejalashtirilgan holda) xabar yuborish uchun Telegram bot.
+Logistika guruhlariga sizning shaxsiy Telegram akkauntlaringiz orqali (1-3 ta akkaunt) bir vaqtda
+yoki rejalashtirilgan holda xabar yuborish uchun boshqaruv boti.
 
 ## Imkoniyatlari
-- ➕ Kanal qo'shish / ➖ Kanal chiqarish
+- 🔑 1-3 ta shaxsiy akkaunt ulash (telefon + SMS kod orqali)
+- ➕ Har bir akkaunt a'zo bo'lgan guruhlar ro'yxatidan kerakliларini belgilash
+- ➖ Tanlangan guruhlarni ro'yxatdan chiqarish
 - 📝 Xabar qo'shish (bir nechta xabar saqlash mumkin)
-- 🚀 Hozir barcha kanallarga yuborish
+- 🚀 Hozir barcha tanlangan guruhlarga (tanlangan akkaunt orqali) yuborish
 - ⏰ Belgilangan sana/vaqtda bir martalik yuborish
 - 🔁 Har X daqiqada takrorlanuvchi yuborish
 - 🗓 Rejalarni ko'rish va bekor qilish
+
+## ⚠️ Muhim xavfsizlik eslatmasi
+Bu bot sizning shaxsiy Telegram akkauntlaringizdan avtomatik xabar yuboradi (userbot).
+Bu rasmiy Telegram Bot API emas, balki shaxsiy akkaunt sessiyasi orqali ishlaydi — Telegram
+buni tez-tez va ko'p miqdorda ishlatilganda spam sifatida aniqlab, akkauntni cheklashi yoki
+bloklashi mumkin. Xavfni kamaytirish uchun:
+- Guruhlarga yuborish oralig'ini kamida **30 daqiqa** qilib belgilang
+- Bitta akkauntga judа ko'p (masalan 500+) guruh bog'lamang — kerak bo'lsa 2-3 akkauntga bo'lib tarqating
+- Kod ichida xabarlar orasida avtomatik 3-8 soniyalik tasodifiy pauza qo'yilgan — bu ataylab qilingan, o'chirmang
 
 ## 1. Botni yaratish (BotFather)
 1. Telegram'da @BotFather ga yozing
@@ -17,6 +29,12 @@ Logistika kanallariga bir vaqtda (yoki rejalashtirilgan holda) xabar yuborish uc
 
 ## 2. O'z Telegram ID'ingizni bilib olish
 @userinfobot ga yozing — u sizga ID raqamingizni beradi. Bu botdan faqat siz foydalanishingiz uchun kerak.
+
+## 2.5. API_ID va API_HASH olish (userbot uchun majburiy)
+1. https://my.telegram.org saytiga kiring, telefon raqamingiz bilan tasdiqlang
+2. "API development tools" bo'limiga o'ting
+3. Forma to'ldiring (App title, Short name, Platform: Other)
+4. Sizga beriladigan **api_id** (raqam) va **api_hash** (harf-raqamli)ni saqlab qo'ying
 
 ## 3. Lokal ishga tushirish (ixtiyoriy, test uchun)
 ```bash
@@ -44,6 +62,8 @@ git push -u origin main
 4. **Variables** bo'limiga o'ting va quyidagilarni qo'shing:
    - `BOT_TOKEN` = BotFather'dan olingan token
    - `ALLOWED_USER_IDS` = sizning Telegram ID'ingiz (bir nechta bo'lsa vergul bilan: `111,222`)
+   - `TELEGRAM_API_ID` = my.telegram.org'dan olingan api_id
+   - `TELEGRAM_API_HASH` = my.telegram.org'dan olingan api_hash
 5. **Deploy** tugmasini bosing. Loglarda `Bot ishga tushdi.` degan xabarni ko'rsangiz — tayyor.
 
 > Eslatma: bu bot **worker** (fon jarayoni) sifatida ishlaydi — u tashqi HTTP so'rovlarini kutmaydi, Telegram serverlariga o'zi ulanib turadi (polling). Shuning uchun Railway'da domain/port sozlash shart emas.
