@@ -112,6 +112,23 @@ def cancel_login(owner_id: int, slot: int):
     _pending_login.pop(_key(owner_id, slot), None)
 
 
+async def import_session_string(owner_id: int, slot: int, session_string: str) -> str:
+    """Tayyor session string'ni tekshiradi va saqlaydi. Xato bo'lsa exception chiqadi."""
+    session_string = session_string.strip()
+    client = TelegramClient(StringSession(session_string), API_ID, API_HASH)
+    await client.connect()
+    if not await client.is_user_authorized():
+        await client.disconnect()
+        raise RuntimeError("Bu session string yaroqsiz yoki muddati o'tgan.")
+
+    me = await client.get_me()
+    display_name = f"{me.first_name or ''} {me.last_name or ''}".strip() or (me.phone or "Noma'lum")
+    phone = f"+{me.phone}" if me.phone else ""
+    await db.save_account(owner_id, slot, phone, session_string, display_name)
+    _clients[_key(owner_id, slot)] = client
+    return display_name
+
+
 async def list_groups(owner_id: int, slot: int, limit: int = 200):
     client = await get_client(owner_id, slot)
     if not client:

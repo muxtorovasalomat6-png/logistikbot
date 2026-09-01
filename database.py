@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
     run_at TEXT,                  -- 'once' uchun ISO datetime
     interval_minutes INTEGER,     -- 'interval' uchun daqiqalarda
     apscheduler_job_id TEXT,
+    method TEXT DEFAULT 'bot',    -- 'bot' yoki 'userbot'
     account_slot INTEGER DEFAULT 1,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
@@ -151,13 +152,14 @@ async def delete_message(owner_id: int, message_id: int):
 # ---------- SCHEDULED JOBS ----------
 
 async def add_scheduled_job(owner_id, message_id, job_type, run_at=None,
-                             interval_minutes=None, apscheduler_job_id=None, account_slot=1):
+                             interval_minutes=None, apscheduler_job_id=None,
+                             method="bot", account_slot=1):
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
             """INSERT INTO scheduled_jobs
-               (owner_id, message_id, job_type, run_at, interval_minutes, apscheduler_job_id, account_slot)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (owner_id, message_id, job_type, run_at, interval_minutes, apscheduler_job_id, account_slot),
+               (owner_id, message_id, job_type, run_at, interval_minutes, apscheduler_job_id, method, account_slot)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (owner_id, message_id, job_type, run_at, interval_minutes, apscheduler_job_id, method, account_slot),
         )
         await db.commit()
         return cursor.lastrowid

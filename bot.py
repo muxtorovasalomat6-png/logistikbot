@@ -28,7 +28,7 @@ async def main():
 
     await db.init_db()
     await ub.restore_all_clients()
-    sch.setup_scheduler()
+    sch.setup_scheduler(bot)
     await sch.restore_jobs()
 
     logger.info("Bot ishga tushdi.")

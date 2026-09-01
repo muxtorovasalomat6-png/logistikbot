@@ -5,9 +5,10 @@ from aiogram.types import (
 
 def main_menu() -> ReplyKeyboardMarkup:
     kb = [
+        [KeyboardButton(text="🤖 Bot: Kanal qo'shish"), KeyboardButton(text="🤖 Bot: Kanal chiqarish")],
         [KeyboardButton(text="🔑 Akkaunt ulash"), KeyboardButton(text="📡 Akkauntlarim")],
-        [KeyboardButton(text="➕ Kanal qo'shish"), KeyboardButton(text="➖ Kanal chiqarish")],
-        [KeyboardButton(text="📋 Kanallarim")],
+        [KeyboardButton(text="👤 Guruh qo'shish"), KeyboardButton(text="👤 Guruh chiqarish")],
+        [KeyboardButton(text="📋 Hammasi ro'yxati")],
         [KeyboardButton(text="📝 Xabar qo'shish"), KeyboardButton(text="📨 Xabarlarim")],
         [KeyboardButton(text="🗓 Rejalarim")],
     ]
@@ -22,6 +23,14 @@ def account_slots_kb(accounts: list, action_prefix: str) -> InlineKeyboardMarkup
         acc = by_slot.get(slot)
         label = f"{slot}-akkaunt: {acc['display_name']}" if acc else f"{slot}-akkaunt: bo'sh"
         rows.append([InlineKeyboardButton(text=label, callback_data=f"{action_prefix}:{slot}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def login_method_kb(slot: int) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text="📱 Telefon + SMS kod orqali", callback_data=f"loginphone:{slot}")],
+        [InlineKeyboardButton(text="🔐 Tayyor Session string orqali", callback_data=f"loginsession:{slot}")],
+    ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -100,13 +109,18 @@ def message_actions_kb(message_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def account_pick_for_action_kb(accounts: list, action: str, message_id: int) -> InlineKeyboardMarkup:
-    """sendnow / schedonce / schedint bosilganda qaysi akkaunt orqali yuborilishini tanlash."""
+def target_pick_kb(action: str, message_id: int, has_bot_channels: bool, accounts: list) -> InlineKeyboardMarkup:
+    """Qaysi manba orqali yuborish: Bot (kanallar) yoki qaysi userbot akkaunt (guruhlar)."""
     rows = []
+    if has_bot_channels:
+        rows.append([InlineKeyboardButton(
+            text="🤖 Bot orqali (kanallar)",
+            callback_data=f"tgt{action}:{message_id}:bot:0",
+        )])
     for acc in accounts:
         rows.append([InlineKeyboardButton(
-            text=f"{acc['slot']}-akkaunt: {acc['display_name']}",
-            callback_data=f"do{action}:{message_id}:{acc['slot']}",
+            text=f"👤 {acc['slot']}-akkaunt: {acc['display_name']} (guruhlar)",
+            callback_data=f"tgt{action}:{message_id}:ub:{acc['slot']}",
         )])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -115,10 +129,12 @@ def scheduled_jobs_kb(jobs: list) -> InlineKeyboardMarkup:
     rows = []
     for j in jobs:
         preview = (j["message_content"] or "")[:20].replace("\n", " ")
+        method = j.get("method", "bot")
         slot = j.get("account_slot", 1)
+        src = "🤖Bot" if method == "bot" else f"👤{slot}-akk"
         if j["job_type"] == "once":
-            label = f"⏰ [{slot}] {j['run_at']} — {preview}"
+            label = f"⏰ [{src}] {j['run_at']} — {preview}"
         else:
-            label = f"🔁 [{slot}] har {j['interval_minutes']} daq — {preview}"
+            label = f"🔁 [{src}] har {j['interval_minutes']} daq — {preview}"
         rows.append([InlineKeyboardButton(text=label, callback_data=f"deljob:{j['id']}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)

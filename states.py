@@ -21,3 +21,7 @@ class LoginAccount(StatesGroup):
     waiting_phone = State()
     waiting_code = State()
     waiting_password = State()
+
+
+class ImportSession(StatesGroup):
+    waiting_string = State()
